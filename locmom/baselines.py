@@ -150,6 +150,20 @@ def run_em(X, k, seed=0):
     return gm.predict(X), gm.means_, k
 
 
+def run_em_bic(X, k=None, seed=0, k_max=12, n_init=5):
+    """EM (full covariance) with k in 1..k_max chosen by BIC; the true k is not used.
+    Stops after two consecutive k without a BIC improvement."""
+    best, best_bic, last = None, np.inf, 0
+    for kk in range(1, k_max + 1):
+        if kk - last > 2:
+            break
+        gm = GaussianMixture(kk, covariance_type="full", n_init=n_init, random_state=seed).fit(X)
+        b = gm.bic(X)
+        if b < best_bic:
+            best, best_bic, last = gm, b, kk
+    return best.predict(X), best.means_, best.n_components
+
+
 def run_noise_em(X, k, seed=0):
     m = NoiseEM(k, n_init=5, random_state=seed).fit(X)
     return m.predict(X), m.means_, k

@@ -68,3 +68,33 @@ def test_pipeline_end_to_end_with_outliers():
     assert m.n_components_ == 3
     assert adjusted_rand_score(y[y != -1], lab[y != -1]) > 0.85
     assert np.mean(lab[y == -1] == -1) > 0.5
+
+
+def test_allocation_dp_exact_and_capped():
+    from locmom.pipeline import LocalizedMomentsClustering as L
+
+    def opts(bics):
+        return {k: (None, None, None, 0.0, b) for k, b in bics.items()}
+    o = [opts({1: 0.0, 2: -5.0, 3: -7.0}), opts({1: 0.0, 2: -1.0}), opts({1: 0.0})]
+    assert L._allocate(o, None) == [3, 2, 1]
+    assert L._allocate(o, 4) == [2, 1, 1]            # exact total: best use of one extra component
+    assert L._allocate(o, None, Kmax=5) == [3, 1, 1]  # cap: -7 + 0 beats -5 - 1
+    assert L._allocate(o, 2) == [1, 1, 1]            # fewer than blobs: one each
+
+
+def test_sd_floor_keeps_components_above_window_resolution():
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(3000, 6))
+    fit = fit_blob(X[:500], X[500:], max_k=2, min_k=2, rng=0, sd_floor=0.5)
+    ev = np.linalg.eigvalsh(fit.fits[2]["covs"]).min()
+    assert ev > 0.0 and np.isfinite(fit.fits[2]["mmsc_bic"])
+
+
+def test_pipeline_oracle_components_reaches_k():
+    from bench.common import make_mixture
+    from locmom.pipeline import LocalizedMomentsClustering
+    X, y, mu, _ = make_mixture(n=4000, k=4, d=2, eps=0.05, overlap_pairs=1, seed=2)
+    m = LocalizedMomentsClustering(random_state=0, n_components=4).fit(X)
+    assert m.n_components_ == 4
+    m2 = LocalizedMomentsClustering(random_state=0, max_components=12).fit(X)
+    assert 2 <= m2.n_components_ <= 12

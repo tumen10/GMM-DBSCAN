@@ -18,7 +18,7 @@ Background reading and prior work: [RESEARCH.md](RESEARCH.md). Benchmark results
 | `locmom/baselines.py` | EM, EM + uniform noise, HDBSCAN→EM, TCLUST (Python re-implementation), compressive GMM (CL-OMPR via `pycle`) |
 | `tests/` | Every deterministic number in the paper; Jacobians vs finite differences; z-score check; end-to-end |
 | `scripts/reproduce_section6.py` | §6 cyclic-shift experiment over many random samples |
-| `bench/` | Synthetic, real-data and scaling benchmarks → `results/*.csv` |
+| `bench/` | Synthetic, real-data and scaling benchmarks → `results/*.csv` (older runs kept as `*_v1/_v2.csv`) |
 
 ## Setup
 
@@ -56,10 +56,23 @@ PYTHONPATH=. .venv/bin/python bench/run_scaling.py
 
 ```python
 from locmom.pipeline import LocalizedMomentsClustering
-model = LocalizedMomentsClustering(max_k_per_blob=3, global_refine=False, em_polish=False).fit(X)
+model = LocalizedMomentsClustering(max_k_per_blob=3, em_polish=False).fit(X)
 labels = model.predict(X)          # -1 = outlier (uniform background most probable)
 model.means_, model.covariances_, model.weights_, model.noise_weight_
 ```
+
+Choosing the number of components:
+
+| option | meaning |
+|---|---|
+| default | each HDBSCAN blob picks its own k ∈ 1..`max_k_per_blob` by MMSC-BIC |
+| `max_components=12` | total cap Σk ≤ 12, allocated across blobs by dynamic programming on the summed MMSC-BIC; large blobs may use diagonal covariances beyond what a full-covariance fit supports (needed in d ≈ 10) |
+| `n_components=K` | exactly K components in total (same allocation) — the counterpart of "oracle k" baselines |
+| `em_polish=True` | likelihood polish (EM with a uniform noise component) from the moment solution; recommended when n is small (≲ a few thousand), where the window sketch carries too little information |
+
+`fit_blob(..., sd_floor="auto")` keeps component standard deviations ≥ min(0.25, 0.02 d) × the smallest window
+width: structure much finer than the windows is not identified by the sketch, and without the floor
+fits in d ≈ 10 collapse onto spikes at window centres.
 
 ## Method in one paragraph
 

@@ -280,12 +280,29 @@ class BlobFit:
     J: int = 0
     window_centers: np.ndarray = None    # (J, d) global frame
     window_widths: np.ndarray = None     # (J,) approximate isotropic widths in global units
+    cov: str = "full"                    # covariance structure of the selected candidate
+    fits: dict = field(default_factory=dict)   # k -> best candidate with that k (all params, global)
 
 
 def fit_blob(X_design, X_I, max_k=3, cov="full", background=True, scales=(0.5, 1.0),
              n_centers=None, n_starts=6, reg_factor=1e-8, shrink=None, whiten=True,
-             box=None, rng=None, select="mmsc_bic") -> BlobFit:
-    """Two-step localized-moments GMM on one blob, k chosen by Andrews-Lu MMSC-BIC."""
+             box=None, rng=None, select="mmsc_bic", min_k=1, init=None, sd_floor="auto",
+             diag_fallback=False, early_stop=None) -> BlobFit:
+    """Two-step localized-moments GMM on one blob, k chosen by Andrews-Lu MMSC-BIC.
+
+    `cov` is "full" | "diag" | "spherical" or "auto" (= full and diag, chosen per k by MMSC-BIC:
+    the same sketch, different parameter counts). With "full" and `diag_fallback`, a k >= 2 whose
+    full-covariance model has too many parameters for the windows/data (J < p + 4 or n_I < 2p) is
+    fitted with "diag" instead (used when a fixed total number of components must be reached).
+    `diag_fallback="large"` enables this only when n_I >= 10 x the size of a full k=1 model.
+    `early_stop=m`: stop increasing k after m consecutive k without a better criterion value. Every candidate k keeps its fitted parameters in
+    `BlobFit.fits`, so a caller can pick a different k (e.g. to meet a total number of components).
+    `init`: optional list of extra starts (weights, means, covs) in the global frame.
+    `sd_floor`: component standard deviations (local whitened frame) are kept >= sd_floor x the
+    smallest window width ("auto" = min(0.25, 0.02 d)). Structure much finer than the windows is
+    weakly identified by the sketch, and without a floor fits in d ~ 10 collapse onto spikes at
+    window centres; in low d the floor only costs accuracy, hence the scaling with d.
+    """
     rng = np.random.default_rng(rng)
     d = X_design.shape[1]
     # Core design points: k-NN distance not much above the median. Outliers attached to the blob
@@ -296,10 +313,15 @@ def fit_blob(X_design, X_I, max_k=3, cov="full", background=True, scales=(0.5, 1
     Xd_core = Xd[core]
     n_I = len(Xi)
 
-    # Windows: k-means++ spread over the design points, several widths per centre.
-    p_max = Spec(max_k, d, cov, background).p
+    cov_types = ("full", "diag") if cov == "auto" else (cov,)
+    # Windows: k-means++ spread over the design points, several widths per centre. Enough windows
+    # for the largest model the data can support (n_I >= 2p), not more.
+    # Window count: ~20 d centres (capped at n_I / 10 so each window is well populated and V_hat
+    # is estimable), but never fewer than a k <= 3 model needs. More windows than that mainly add
+    # noise; fewer lose resolution (d=5 benchmark: 35 -> 100 centres per scale, ARI 0.86 -> 0.92).
+    p_need = min(max(Spec(min(max_k, 3), d, c, background).p for c in cov_types), max(n_I // 2, 1))
     if n_centers is None:
-        n_centers = max(int(np.ceil((p_max + 8) / len(scales))), 2 * d + 1)
+        n_centers = max(min(20 * d, n_I // 10), int(np.ceil((p_need + 8) / len(scales))), 2 * d + 1)
     base = Xd_core[kmeanspp_indices(Xd_core, n_centers, rng)]
     s0 = width_ratio(d)          # whitened frame: unit spread per axis
     centers = np.vstack([base] * len(scales))
@@ -323,13 +345,35 @@ def fit_blob(X_design, X_I, max_k=3, cov="full", background=True, scales=(0.5, 1
     B2 = weight_factor(V, reg_factor=reg_factor, shrink=shrink)
 
     R_max = 10.0 * (1.0 + float(np.max(np.linalg.norm(centers, axis=1))))
-    rho_lo, rho_hi = np.log(0.01), np.log(10.0)
+    if sd_floor == "auto":
+        sd_floor = min(0.25, 0.02 * d)
+    rho_lo, rho_hi = np.log(max(0.01, sd_floor * float(widths.min()))), np.log(10.0)
 
     cands = []
-    for k in range(1, max_k + 1):
-        spec = Spec(k, d, cov, background)
-        if J < spec.p + 4 or n_I < 2 * spec.p:
-            continue
+    def fits_data(sp):
+        return J >= sp.p + 4 and n_I >= 2 * sp.p
+
+    # Fallback only for blobs large enough for a full-covariance k=1 fit and only for k >= 2:
+    # on small blobs a misspecified diagonal fit is worse than the sample-covariance fallback.
+    p_full1 = Spec(1, d, "full", background).p
+    use_fb = diag_fallback is True or (diag_fallback == "large" and n_I >= 10 * p_full1)
+    fallback = {"full": "diag"} if use_fb and fits_data(Spec(1, d, "full", background)) else {}
+
+    plan = []
+    for k in range(min_k, max_k + 1):
+        for c in cov_types:
+            if fits_data(Spec(k, d, c, background)):
+                plan.append((k, c))
+            elif cov != "auto" and k >= 2 and c in fallback and fits_data(Spec(k, d, fallback[c], background)):
+                plan.append((k, fallback[c]))
+    best_val, last_improved, prev_cv = np.inf, min_k, None
+    for k, cv in plan:
+        if prev_cv is not None and cv != prev_cv:
+            last_improved = k - 1        # criterion jumps when the covariance model switches
+        prev_cv = cv
+        if early_stop is not None and k - last_improved > early_stop:
+            break
+        spec = Spec(k, d, cv, background)
 
         def feasible(th, spec=spec):
             _, mu, rho, beta = spec.unpack(th)
@@ -353,39 +397,72 @@ def fit_blob(X_design, X_I, max_k=3, cov="full", background=True, scales=(0.5, 1
                 return B @ (Zs - psi) / denom, -(B @ Jac) / denom
             return fun
 
+        v_lo, v_hi = np.exp(2 * rho_lo) * 1.05, np.exp(2 * rho_hi) * 0.95
+
+        def project(var):
+            """Clip start covariances into the feasible eigenvalue range."""
+            var = np.asarray(var, float)
+            if var.ndim == 2:
+                var = np.stack([np.diag(v) for v in var])
+            ev, U = np.linalg.eigh(0.5 * (var + var.transpose(0, 2, 1)))
+            return np.einsum("kab,kb,kcb->kac", U, np.clip(ev, v_lo, v_hi), U)
+
         starts = []
         km = KMeans(k, n_init=3, random_state=int(rng.integers(1 << 31))).fit(Xd_core)
         var0 = np.array([np.cov(Xd_core[km.labels_ == m].T).reshape(d, d) + 1e-3 * np.eye(d)
                          if np.sum(km.labels_ == m) > d + 1 else np.eye(d) for m in range(k)])
-        starts.append(spec.pack(np.bincount(km.labels_, minlength=k) + 1.0, km.cluster_centers_, var0))
+        starts.append(spec.pack(np.bincount(km.labels_, minlength=k) + 1.0, km.cluster_centers_, project(var0)))
         for _ in range(n_starts - 1):
             mu0 = Xd_core[kmeanspp_indices(Xd_core, k, rng)] + 0.05 * rng.normal(size=(k, d))
             var0 = np.full((k, d), rng.uniform(0.15, 1.0)) / k ** (2.0 / d)
-            starts.append(spec.pack(np.ones(k), mu0, var0))
+            starts.append(spec.pack(np.ones(k), mu0, project(var0)))
+        A = (frame.Q / frame.scale).T
+        for w0, m0, c0 in (init or []):
+            if len(w0) == k:
+                starts.append(spec.pack(w0, (np.asarray(m0) - frame.mean) @ A.T,
+                                        project(A[None] @ np.asarray(c0) @ A.T[None])))
         starts = [s for s in starts if feasible(s)]
+        if not starts:
+            continue
 
         o1 = oracle(np.eye(J))
-        best1 = min((levenberg_marquardt(s, o1, feasible) for s in starts), key=lambda r: r.cost)
+        runs = [levenberg_marquardt(s, o1, feasible) for s in starts]
+        best1 = min(runs, key=lambda r: r.cost)
         res2 = levenberg_marquardt(best1.x, oracle(B2), feasible)
 
         psi2, _ = psi_and_jac(res2.x, spec, centers, widths, zeta, log_c, jac=False)
         j_stat = float(n_I * np.sum((B2 @ (Zs - psi2)) ** 2))
-        cands.append(dict(k=k, spec=spec, theta=res2.x, theta1=best1.x, j_stat=j_stat,
+        cands.append(dict(k=k, cov=cv, spec=spec, theta=res2.x, theta1=best1.x, j_stat=j_stat,
+                          costs1=[r.cost for r in runs],
                           mmsc_bic=j_stat - (J - spec.p) * np.log(n_I),
                           steps=(best1.n_steps, res2.n_steps)))
+        if cands[-1][select] < best_val:
+            best_val, last_improved = cands[-1][select], k
 
     if not cands:
         raise ValueError("blob too small for any k")
-    best = min(cands, key=lambda c: c[select])
-    spec = best["spec"]
-    log_w, mu, rho, beta = spec.unpack(best["theta"])
-    eps = float(expit(beta)) if background else 0.0
-    return BlobFit(k=spec.k, weights=(1 - eps) * np.exp(log_w), eps=eps,
-                   means=frame.mean_to_global(mu), covs=frame.cov_to_global(local_covariances(spec, rho)),
-                   j_stat=best["j_stat"], mmsc_bic=best["mmsc_bic"],
-                   candidates=[{kk: c[kk] for kk in ("k", "j_stat", "mmsc_bic", "steps")} for c in cands],
+
+    def to_global(c):
+        sp = c["spec"]
+        log_w, mu, rho, beta = sp.unpack(c["theta"])
+        eps = float(expit(beta)) if background else 0.0
+        return dict(k=sp.k, cov=c["cov"], weights=(1 - eps) * np.exp(log_w), eps=eps,
+                    means=frame.mean_to_global(mu), covs=frame.cov_to_global(local_covariances(sp, rho)),
+                    j_stat=c["j_stat"], mmsc_bic=c["mmsc_bic"])
+
+    fits = {}
+    for c in cands:
+        if c["k"] not in fits or c[select] < fits[c["k"]][select]:
+            fits[c["k"]] = c
+    fits = {k: to_global(c) for k, c in sorted(fits.items())}
+    best = min(fits.values(), key=lambda f: f[select])
+    return BlobFit(k=best["k"], weights=best["weights"], eps=best["eps"], means=best["means"],
+                   covs=best["covs"], j_stat=best["j_stat"], mmsc_bic=best["mmsc_bic"],
+                   candidates=[{kk: c[kk] for kk in ("k", "cov", "j_stat", "mmsc_bic", "steps", "costs1")}
+                               for c in cands],
                    n_I=n_I, J=J, window_centers=frame.mean_to_global(centers),
-                   window_widths=widths * float(np.exp(np.mean(np.log(frame.scale)))))
+                   window_widths=widths * float(np.exp(np.mean(np.log(frame.scale)))),
+                   cov=best["cov"], fits=fits)
 
 
 # ---------------------------------------------------------------------------

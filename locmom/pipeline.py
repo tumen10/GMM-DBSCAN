@@ -27,7 +27,16 @@ from .gmm_moments import fit_blob
 class LocalizedMomentsClustering:
     def __init__(self, min_cluster_size=None, max_k_per_blob=3, cov="full", background=True,
                  hdbscan_cap=3000, n_starts=6, scales=(0.5, 1.0), em_polish=False,
-                 select="mmsc_bic", attach_noise=True, global_refine=False, random_state=0):
+                 select="mmsc_bic", attach_noise=True, global_refine=False, n_components=None,
+                 max_components=None, random_state=0):
+        """n_components: if given, the total number of Gaussian components is fixed and allocated
+        across HDBSCAN blobs by minimising the summed per-blob MMSC-BIC (dynamic programming);
+        otherwise every blob chooses its own k in 1..max_k_per_blob.
+        max_components: if given (and n_components is not), the per-blob cap is replaced by a cap on
+        the total, sum k <= max_components, again allocated by dynamic programming; large blobs may
+        then use diagonal covariances for k beyond what a full-covariance moment fit supports."""
+        self.n_components = n_components
+        self.max_components = max_components
         self.min_cluster_size = min_cluster_size
         self.max_k_per_blob = max_k_per_blob
         self.cov = cov
@@ -81,32 +90,49 @@ class LocalizedMomentsClustering:
             nn = NearestNeighbors(n_neighbors=1).fit(X[ref])
             noise = np.flatnonzero(labels == -1)
             labels[noise] = labels[ref[nn.kneighbors(X[noise])[1][:, 0]]]
-        w, mus, covs, self.blob_reports_ = [], [], [], []
-        win_c, win_s = [], []
         noise_mass = float(np.mean(labels == -1))
+        self.blob_reports_ = []
+        win_c, win_s = [], []
+        K, Kmax = self.n_components, self.max_components
+        if K is not None:
+            max_k, fb, stop = max(1, K - len(blobs) + 1), True, None
+        elif Kmax is not None:
+            max_k, fb, stop = max(1, Kmax - len(blobs) + 1), "large", None
+        else:
+            max_k, fb, stop = self.max_k_per_blob, False, None
         t1 = time.perf_counter()
+        options = []                     # per blob: {k: (weights, means, covs, eps, bic)}
+        shares = []
         for b in blobs:
             Xb = X[labels == b]
             share = len(Xb) / n
+            shares.append(share)
             perm = rng.permutation(len(Xb))
             n_design = int(np.clip(len(Xb) // 4, min(30, len(Xb) // 2), 500))
             try:
-                fit = fit_blob(Xb[perm[:n_design]], Xb[perm[n_design:]], max_k=self.max_k_per_blob,
+                fit = fit_blob(Xb[perm[:n_design]], Xb[perm[n_design:]], max_k=max_k,
                                cov=self.cov, background=self.background, scales=self.scales,
-                               n_starts=self.n_starts, rng=int(rng.integers(1 << 31)), select=self.select)
-                w.append(share * fit.weights)
-                mus.append(fit.means)
-                covs.append(fit.covs)
-                noise_mass += share * fit.eps
+                               n_starts=self.n_starts, rng=int(rng.integers(1 << 31)), select=self.select,
+                               diag_fallback=fb, early_stop=stop)
+                options.append({k: (f["weights"], f["means"], f["covs"], f["eps"], f[self.select])
+                                for k, f in fit.fits.items()})
                 win_c.append(fit.window_centers)
                 win_s.append(fit.window_widths)
-                self.blob_reports_.append(dict(blob=int(b), n=len(Xb), k=fit.k, eps=fit.eps,
+                self.blob_reports_.append(dict(blob=int(b), n=len(Xb), k=fit.k, eps=fit.eps, cov=fit.cov,
                                                candidates=fit.candidates, J=fit.J))
             except ValueError:   # blob too small for the moment fit: one Gaussian
-                w.append(np.array([share]))
-                mus.append(Xb.mean(0, keepdims=True))
-                covs.append((np.cov(Xb.T).reshape(d, d) + 1e-6 * np.eye(d))[None])
+                options.append({1: (np.array([1.0]), Xb.mean(0, keepdims=True),
+                                    (np.cov(Xb.T).reshape(d, d) + 1e-6 * np.eye(d))[None], 0.0, 0.0)})
                 self.blob_reports_.append(dict(blob=int(b), n=len(Xb), k=1, eps=0.0, fallback=True))
+        chosen = self._allocate(options, K, Kmax)
+        w, mus, covs = [], [], []
+        for share, opt, k, rep in zip(shares, options, chosen, self.blob_reports_):
+            wk, mk, ck, ek, _ = opt[k]
+            w.append(share * wk)
+            mus.append(mk)
+            covs.append(ck)
+            noise_mass += share * ek
+            rep["k_used"] = k
         t_mom = time.perf_counter() - t1
 
         self.weights_ = np.concatenate(w)
@@ -155,6 +181,31 @@ class LocalizedMomentsClustering:
         self.timings_ = dict(partition=t_part, moments=t_mom, global_refine=t_glob, em=t_em,
                              total=t_part + t_mom + t_glob + t_em)
         return self
+
+    @staticmethod
+    def _allocate(options, K, Kmax=None):
+        """Per-blob k minimising the summed criterion, s.t. sum k = K (if K) or sum k <= Kmax."""
+        own = [min(o, key=lambda k: o[k][-1]) for o in options]
+        if K is None and (Kmax is None or sum(own) <= Kmax):
+            return own
+        if K is None:
+            K, exact = Kmax, False
+        else:
+            exact = True
+        if K <= len(options):
+            return [1 if 1 in o else min(o) for o in options]
+        best = {0: (0.0, [])}                     # total k -> (cost, choice list)
+        for o in options:
+            nxt = {}
+            for tot, (c, ch) in best.items():
+                for k, v in o.items():
+                    t, cc = tot + k, c + v[-1]
+                    if t <= K and (t not in nxt or cc < nxt[t][0]):
+                        nxt[t] = (cc, ch + [k])
+            best = nxt
+        if not exact:
+            return min(best.values(), key=lambda v: v[0])[1]
+        return best[K][1] if K in best else best[max(best)][1]
 
     def _log_joint(self, X):
         lp = np.stack([np.log(max(wm, 1e-300)) + gaussian_logpdf(X, m, C)

@@ -11,7 +11,7 @@ import pandas as pd
 from sklearn.metrics import adjusted_rand_score
 
 from bench.common import evaluate, make_mixture, timed
-from locmom.baselines import run_compressive_gmm, run_hdbscan_em, run_noise_em
+from locmom.baselines import run_compressive_gmm, run_em_bic, run_hdbscan_em, run_noise_em
 from bench.common import run_locmom
 from sklearn.mixture import GaussianMixture
 
@@ -29,6 +29,8 @@ METHODS = {
     "HDBSCAN+EM (oracle k)": (run_hdbscan_em, 10**5),
     "CompressiveGMM (oracle k)": (run_compressive_gmm, 10**7),
     "LocMom (auto k)": (run_locmom, 10**7),
+    "LocMom (auto k<=12)": (lambda X, k, seed=0: run_locmom(X, k, seed, max_components=12), 10**7),
+    "EM+BIC (auto k<=12)": (lambda X, k, seed=0: run_em_bic(X, k, seed, n_init=3), 10**6),
 }
 
 if __name__ == "__main__":

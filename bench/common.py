@@ -9,8 +9,8 @@ from scipy.optimize import linear_sum_assignment
 from scipy.stats import special_ortho_group
 from sklearn.metrics import adjusted_rand_score, f1_score
 
-from locmom.baselines import (run_compressive_gmm, run_em, run_hdbscan, run_hdbscan_em, run_noise_em,
-                              run_tclust)
+from locmom.baselines import (run_compressive_gmm, run_em, run_em_bic, run_hdbscan, run_hdbscan_em,
+                              run_noise_em, run_tclust)
 from locmom.pipeline import LocalizedMomentsClustering
 
 
@@ -79,15 +79,20 @@ def run_locmom(X, k, seed=0, em_polish=False, **kw):
 
 METHODS = {
     "EM (oracle k)": run_em,
+    "EM+BIC (auto k<=12)": run_em_bic,
     "NoiseEM (oracle k)": run_noise_em,
     "TCLUST a=.1 (oracle k)": lambda X, k, seed=0: run_tclust(X, k, seed, alpha=0.1),
     "CompressiveGMM/pycle (oracle k)": run_compressive_gmm,
     "HDBSCAN": run_hdbscan,
     "HDBSCAN+EM (oracle k)": run_hdbscan_em,
     "LocMom (auto k)": run_locmom,
-    "LocMom+global (auto k)": lambda X, k, seed=0: run_locmom(X, k, seed, global_refine=True),
+    "LocMom (auto k<=12)": lambda X, k, seed=0: run_locmom(X, k, seed, max_components=12),
+    "LocMom (oracle k)": lambda X, k, seed=0: run_locmom(X, k, seed, n_components=k),
     "LocMom+EM (auto k)": lambda X, k, seed=0: run_locmom(X, k, seed, em_polish=True),
+    "LocMom+EM (auto k<=12)": lambda X, k, seed=0: run_locmom(X, k, seed, em_polish=True, max_components=12),
+    "LocMom+EM (oracle k)": lambda X, k, seed=0: run_locmom(X, k, seed, em_polish=True, n_components=k),
 }
+# "LocMom+global" (global_refine=True) is a documented negative result and no longer run by default.
 
 
 def timed(fn, X, k, seed):
