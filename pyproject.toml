@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "locmom"
+version = "0.2.0"
+description = "Robust Gaussian mixtures and orbit recovery by the method of localized moments"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Tumen Salchak" }]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "scikit-learn>=1.3"]
+keywords = ["gaussian mixture", "clustering", "outlier detection", "method of moments",
+            "generalized method of moments", "HDBSCAN", "orbit recovery", "multi-reference alignment"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Intended Audience :: Science/Research",
+]
+
+[project.optional-dependencies]
+bench = ["pandas", "matplotlib", "pycle", "clustering-benchmarks"]
+test = ["pytest"]
+
+[project.urls]
+Repository = "https://github.com/tumen10/GMM-DBSCAN"
+
+[tool.setuptools]
+packages = ["locmom"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

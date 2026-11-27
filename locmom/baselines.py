@@ -171,7 +171,7 @@ def run_noise_em(X, k, seed=0):
 
 def run_hdbscan(X, k=None, seed=0, min_cluster_size=None):
     mcs = min_cluster_size or max(10, int(0.02 * min(len(X), 3000)))
-    lab = HDBSCAN(min_cluster_size=mcs).fit_predict(X)
+    lab = HDBSCAN(min_cluster_size=mcs, copy=True).fit_predict(X)
     ids = [b for b in np.unique(lab) if b != -1]
     means = np.array([X[lab == b].mean(0) for b in ids]) if ids else X.mean(0, keepdims=True)
     return lab, means, len(ids)

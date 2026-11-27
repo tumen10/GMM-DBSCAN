@@ -1,6 +1,6 @@
 # Results (v2, 2026-11-27)
 
-All numbers are means over seeds; raw rows in `results/*.csv` (first run: `*_v1.csv`, `synthetic_v2.csv`).
+All numbers are means over seeds; raw rows in [`results/`](../results) (earlier runs: `*_v1.csv`, `synthetic_v2.csv`). Figures: [`assets/`](../assets), drawn by `scripts/make_figures.py`.
 "oracle k" = method is given the true number of components; "auto k" = chooses k itself.
 ARI_in = ARI on true inliers; out_F1 = F1 of the outlier flag.
 
@@ -87,6 +87,23 @@ Reading:
   0.949/0.934/0.890/0.772 to 0.971/0.951/0.906/0.862 on the four synthetic scenarios.
 - **`global_refine=True`** (joint moment refit + backward selection) hurts on average (d=5: 0.606; Iris/Wine collapse
   to k=1). Kept as an experimental option, no longer run by default.
+
+## Known limitation: heavily overlapping clusters
+
+When HDBSCAN labels more than about a third of the points as noise (clusters that overlap so much
+that the density has no clear cores), the noise points are attached to the nearest blob and a single
+true cluster can end up split across two blobs, each of which then fits its own component — k is
+over-estimated. `make_blobs` with 4 centres + 10 % outliers, 5 seeds each:
+
+| cluster sd | k found | ARI on inliers | HDBSCAN noise share |
+|---|---|---|---|
+| 0.6 | 4, 4, 4, 4, 4 | 0.99 – 1.00 | 0.08 – 0.17 |
+| 1.0 | **6**, 4, 4, 4, 4 | 0.77 – 1.00 | **0.37**, 0.07 – 0.11 |
+| 1.5 | **6**, 4, 4, 4, 4 | 0.34 – 0.96 | **0.57**, 0.10 – 0.28 |
+
+Both failures are the runs with the largest noise share. A merge step across blob boundaries (or a
+partition that does not leave half the data unassigned) is the natural fix; the joint global refit
+tried so far (`global_refine=True`) did not solve it.
 
 ## Caveats
 

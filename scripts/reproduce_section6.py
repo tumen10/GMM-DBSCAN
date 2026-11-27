@@ -10,11 +10,7 @@ import time
 import numpy as np
 
 from locmom.orbit import cyclic_shift_group, fit_orbit, orbit_distance
-
-
-from tests.test_orbit_paper import SEC6_CENTERS, THETA  # noqa: E402
-
-SIGMA, N = 0.5, 2000
+from locmom.paper import N, SEC6_CENTERS, SIGMA, THETA
 
 
 def one_run(seed):

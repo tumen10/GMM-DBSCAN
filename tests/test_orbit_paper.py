@@ -8,12 +8,7 @@ from locmom.core import log_window_means, width_ratio, product_windows
 from locmom.orbit import (cyclic_shift_group, plane_rotation_group, orbit_log_psi, log_F,
                           plane_rotation_log_psi_exact, exact_model_cov_scaled)
 
-SEC6_CENTERS = np.array([
-    [2, 0, 0, 0], [1.2, 1.6, 0.1, 0.2], [-0.2, 2.6, 0.6, 0.4], [0.1, 0.7, 2.4, 0.5],
-    [0.3, -0.2, 0.9, 2.7], [0.9, 0.4, -0.4, 0.5], [-0.5, 0.7, 1.5, 0.2],
-    [0.8, 0.4, 1.1, -0.4], [0.1, 1.1, 0.7, 1.8]], float)
-THETA = np.array([3.0, 1.0, 0.0, 0.0])
-SIGMA = 0.5
+from locmom.paper import SEC6_CENTERS, SIGMA, THETA  # noqa: E402
 
 
 def psi(x, centers, widths, sigma, group):

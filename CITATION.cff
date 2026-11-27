@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it and the paper below."
+title: "locmom: robust Gaussian mixtures and orbit recovery by the method of localized moments"
+type: software
+version: 0.2.0
+license: MIT
+repository-code: "https://github.com/tumen10/GMM-DBSCAN"
+authors:
+  - family-names: Salchak
+    given-names: Tumen
+preferred-citation:
+  type: article
+  # TODO: fill in the venue (journal / arXiv id / thesis), year and URL once the paper is public.
+  title: "Orbit recovery by the method of localized moments (Восстановление орбиты методом локализованных моментов)"
+  authors:
+    - family-names: Salchak
+      given-names: Tumen
+  year: 2026

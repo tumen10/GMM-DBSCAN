@@ -1,8 +1,17 @@
+# environments and caches
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
-results_*.log
-.venv/
-__pycache__/
+*.egg-info/
+build/
+dist/
+
+# editors and OS
+.idea/
+.vscode/
 .DS_Store
+
+# benchmark logs (results are kept as CSV in results/)
+results_*.log
+results_final.done
