@@ -54,7 +54,7 @@ class LocalizedMomentsClustering:
     def _partition(self, X, rng):
         n = len(X)
         S = np.arange(n) if n <= self.hdbscan_cap else rng.choice(n, self.hdbscan_cap, replace=False)
-        mcs = self.min_cluster_size or max(10, int(0.02 * len(S)))
+        mcs = self.min_cluster_size or max(10, int(0.01 * len(S)))
         lab_S = HDBSCAN(min_cluster_size=mcs, copy=True).fit_predict(X[S])
         if len(S) == n:
             return lab_S
